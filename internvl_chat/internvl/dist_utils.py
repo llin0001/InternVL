@@ -29,7 +29,18 @@ def _is_free_port(port):
         return all(s.connect_ex((ip, port)) != 0 for ip in ips)
 
 
-def init_dist(launcher, backend='nccl', **kwargs):
+def init_dist(launcher = None, backend='nccl', **kwargs):
+    # If explicitly single process or world size is 1, do nothing
+    world_size = int(os.environ.get("WORLD_SIZE", "1"))
+    print(f'world_size {world_size}')
+    if launcher in (None, "none") or world_size == 1:
+        print(f'launcher in (None, "none") or world_size == 1')
+        # still set device nicely
+        local_rank = int(os.environ.get("LOCAL_RANK", 0))
+        if torch.cuda.is_available():
+            torch.cuda.set_device(local_rank)
+        return
+
     if mp.get_start_method(allow_none=True) is None:
         mp.set_start_method('spawn')
     if launcher == 'pytorch':
