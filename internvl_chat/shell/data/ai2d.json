@@ -1,0 +1,9 @@
+{
+    "ai2d_train_12k": {
+    "root": "/home/lin/datasets/InternVL-Chat-V1-2-SFT-Data/ai2d/",
+    "annotation": "/home/lin/datasets/InternVL-Chat-V1-2-SFT-Data/opensource/ai2d_train_12k.jsonl",
+    "data_augment": false,
+    "repeat_time": 1,
+    "length": 12413
+  }
+}

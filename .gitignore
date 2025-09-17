@@ -172,3 +172,9 @@ data_process/
 
 batchscript-*
 results/
+
+.vscode/
+wandb/
+pretrained/
+work_dirs/
+internvl_chat/shell/internvl3.0/2nd_finetune/work_dirs/
