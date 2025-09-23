@@ -61,6 +61,8 @@ from transformers.trainer_utils import get_last_checkpoint
 from transformers.utils.logging import (enable_default_handler,
                                         enable_explicit_format, set_verbosity)
 
+from internvl.train.internvl_trainer import InternVLTrainer
+
 # Try to import petrel_client for image loading, fallback to PIL if unavailable
 try:
     from petrel_client.client import Client
@@ -188,9 +190,13 @@ class DataTrainingArguments:
     conv_style: str = field(
         default='internlm2-chat', metadata={'help': 'Prompt style for a conversation.'}
     )
-    meta_path: str = field(
+    train_meta_path: str = field(
         default=None,
-        metadata={'help': 'The path of the meta file of datasets.'},
+        metadata={'help': 'The path of the meta file of training datasets.'},
+    )
+    validate_meta_path: str = field(
+        default=None,
+        metadata={'help': 'The path of the meta file of validation datasets.'},
     )
     use_data_resampling: bool = field(
         default=False,
@@ -699,6 +705,7 @@ class LazySupervisedDataset(Dataset):
 
 
 def build_datasets(
+    meta_path,
     data_args,
     tokenizer,
     tcs_loader,
@@ -716,7 +723,7 @@ def build_datasets(
     lengths = []
     data_rank = dist.get_rank()
     data_world_size = dist.get_world_size()
-    ds_collections = json.loads(open(data_args.meta_path).read())
+    ds_collections = json.loads(open(meta_path).read())
     for ds_idx, ds_name in enumerate(ds_collections.keys()):
         repeat_time = ds_collections[ds_name]['repeat_time']
         if 'max_dynamic_patch' in ds_collections[ds_name]:
@@ -794,6 +801,47 @@ def len2weight(x, loss_reduction):
         return 1 / (x ** 0.5)
     raise NotImplementedError(loss_reduction)
 
+def build_compute_metrics(tokenizer):
+    def compute_metrics(eval_preds):
+        #import pickle
+        
+        # if eval_preds is None:
+        #     pickle_path = f"eval_preds.pkl"
+
+        #     with open(pickle_path, "rb") as f:
+        #         predictions, labels = pickle.load(f)
+        # else:
+        #     predictions, labels = eval_preds
+
+        predictions, labels = eval_preds
+        
+        # Convert to numpy arrays if tensors
+        if isinstance(predictions, torch.Tensor):
+            predictions = predictions.cpu().numpy()
+        if isinstance(labels, torch.Tensor):
+            labels = labels.cpu().numpy()
+        
+        # Replace -100 in the labels as we can't decode them
+        predictions = np.where(predictions != -100, predictions, tokenizer.pad_token_id)
+        labels = np.where(labels != -100, labels, tokenizer.pad_token_id)
+
+        # Decode using the passed tokenizer
+        decoded_preds = tokenizer.batch_decode(predictions, skip_special_tokens=True)
+        decoded_labels = tokenizer.batch_decode(labels, skip_special_tokens=True)
+
+        decoded_preds = [pred.strip() for pred in decoded_preds]
+        decoded_labels = [label.strip() for label in decoded_labels]
+
+        clean_preds = [p.strip() for p in decoded_preds]
+        clean_labels = [l.strip() for l in decoded_labels]
+
+        # Compute exact match accuracy
+        matches = [int(p == l) for p, l in zip(clean_preds, clean_labels)]
+        accuracy = np.mean(matches)
+
+        return {"accuracy": accuracy}
+    
+    return compute_metrics
 
 def main():
     # Apply necessary patches for the transformers library
@@ -868,6 +916,7 @@ def main():
         tokenizer_path, add_eos_token=False, trust_remote_code=True, use_fast=model_args.use_fast_tokenizer)
     tokenizer.tokenizer_path = tokenizer_path
     tokenizer.model_max_length = data_args.max_seq_length
+    tokenizer.padding_side = "left"
     token_list = [IMG_START_TOKEN, IMG_END_TOKEN, IMG_CONTEXT_TOKEN,
                   QUAD_START_TOKEN, QUAD_END_TOKEN, REF_START_TOKEN,
                   REF_END_TOKEN, BOX_START_TOKEN, BOX_END_TOKEN]
@@ -979,11 +1028,18 @@ def main():
         model.language_model._set_gradient_checkpointing()
 
     train_dataset = build_datasets(
-        data_args, tokenizer, tcs_loader, model, group_by_length=training_args.group_by_length,
+        data_args.train_meta_path, data_args, tokenizer, tcs_loader, model, group_by_length=training_args.group_by_length,
         dynamic_image_size=data_args.dynamic_image_size, use_thumbnail=data_args.use_thumbnail,
         min_dynamic_patch=data_args.min_dynamic_patch, max_dynamic_patch=data_args.max_dynamic_patch,
         normalize_type=data_args.normalize_type, min_num_frame=data_args.min_num_frame,
         max_num_frame=data_args.max_num_frame)
+    
+    validate_dataset = build_datasets(
+        data_args.validate_meta_path, data_args, tokenizer, tcs_loader, model, group_by_length=training_args.group_by_length,
+        dynamic_image_size=data_args.dynamic_image_size, use_thumbnail=data_args.use_thumbnail,
+        min_dynamic_patch=data_args.min_dynamic_patch, max_dynamic_patch=data_args.max_dynamic_patch,
+        normalize_type=data_args.normalize_type, min_num_frame=data_args.min_num_frame,
+        max_num_frame=data_args.max_num_frame)        
 
     def _freeze_params(module):
         for param in module.parameters():
@@ -1036,17 +1092,38 @@ def main():
             loss_reduction_all_gather=data_args.loss_reduction_all_gather,
         )
     else:
-        collator = concat_pad_data_collator
+        collator = partial(concat_pad_data_collator, pad_id=tokenizer.pad_token_id)
+        #collator = concat_pad_data_collator
 
-    trainer = Trainer(
+    trainer = InternVLTrainer(
         model=model,
         args=training_args,
         train_dataset=train_dataset if training_args.do_train else None,
-        eval_dataset=None,
+        eval_dataset=validate_dataset if training_args.do_eval else None,
         tokenizer=tokenizer,
         data_collator=collator,
+        compute_metrics=build_compute_metrics(tokenizer) if training_args.do_eval else None,
     )
 
+    # print("Trainer model class:", type(trainer.model))
+    # print("Trainer model forward:", trainer.model.forward.__qualname__)
+
+    # def trace_forward(module, inputs, output):
+    #     print(f"Forward triggered in: {module.__class__.__name__}")
+
+    # trainer.model.register_forward_hook(trace_forward)
+
+    # import internvl.model.internvl_chat.modeling_internvl_chat as modeling_chat
+    # import inspect
+    # print("Forward path:", inspect.getfile(modeling_chat.InternVLChatModel.forward))
+    # print("Forward code:")
+    # print(inspect.getsource(modeling_chat.InternVLChatModel.forward))
+
+    if os.environ.get("RUN_EVAL_ONLY") == "1":
+        metrics = trainer.evaluate()
+        print("eval metrics:", metrics)
+        sys.exit(0)
+    
     # Training
     if training_args.do_train:
         checkpoint = None

@@ -1,0 +1,9 @@
+{
+    "ai2d_test_3k": {
+    "root": "/home/lin/datasets/InternVL-Chat-V1-2-SFT-Data/ai2d_test/",
+    "annotation": "/home/lin/datasets/InternVL-Chat-V1-2-SFT-Data/opensource/ai2d_test_3k.jsonl",
+    "data_augment": false,
+    "repeat_time": 1,
+    "length": 3092
+  }
+}
