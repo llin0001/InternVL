@@ -33,6 +33,7 @@ export RANK=0
 export LOCAL_RANK=0
 export WORLD_SIZE=1
 
+#RUN_EVAL_ONLY=1 CUDA_VISIBLE_DEVICES=0 \
 CUDA_VISIBLE_DEVICES=0 \
 python -m debugpy --listen 5678 --wait-for-client internvl/train/internvl_chat_finetune.py \
   --ddp_backend 'gloo' \
@@ -40,7 +41,8 @@ python -m debugpy --listen 5678 --wait-for-client internvl/train/internvl_chat_f
   --conv_style "internvl2_5" \
   --use_fast_tokenizer False \
   --output_dir ${OUTPUT_DIR} \
-  --meta_path "./shell/data/ai2d.json" \
+  --train_meta_path "./shell/data/ai2d.json" \
+  --validate_meta_path "./shell/data/ai2d_test.json" \
   --overwrite_output_dir True \
   --force_image_size 448 \
   --max_dynamic_patch 7 \
@@ -55,9 +57,13 @@ python -m debugpy --listen 5678 --wait-for-client internvl/train/internvl_chat_f
   --num_train_epochs 1 \
   --per_device_train_batch_size ${PER_DEVICE_BATCH_SIZE} \
   --gradient_accumulation_steps ${GRADIENT_ACC} \
-  --evaluation_strategy "no" \
+  --evaluation_strategy "steps" \
+  --eval_steps 20 \
+  --load_best_model_at_end True \
+  --metric_for_best_model accuracy \
+  --greater_is_better True \
   --save_strategy "steps" \
-  --save_steps 200 \
+  --save_steps 20 \
   --save_total_limit 1 \
   --learning_rate 5e-5 \
   --weight_decay 0.01 \
@@ -66,6 +72,7 @@ python -m debugpy --listen 5678 --wait-for-client internvl/train/internvl_chat_f
   --logging_steps 1 \
   --max_seq_length 16384 \
   --do_train True \
+  --do_eval True \
   --grad_checkpoint True \
   --group_by_length True \
   --dynamic_image_size True \
